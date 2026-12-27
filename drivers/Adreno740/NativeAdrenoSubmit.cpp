@@ -246,7 +246,9 @@ extern "C" {volatile uint32_t native_adreno_recover_trace[4];}
  * ring the CP ran at submit << 16 | switch in flight << 20 | restarts that replayed it << 24, [7] when it was last replayed (us, 0 never).
  * native_adreno_tl_count is the total. */
 /* diag=1, set by the service before any client attaches: the driver's diagnostics (the jobs' timeline, the CP stamps) run only then. */
-extern "C" {volatile uint32_t native_adreno_diag;}
+/* Defined once in NativeAdrenoPreempt.cpp; this translation unit only refers to it (matches
+ * UniXNU/Adreno740's current declaration). A definition here duplicates _native_adreno_diag at link. */
+extern "C" {extern volatile uint32_t native_adreno_diag;}
 extern "C" {volatile uint64_t (*native_adreno_tl)[8]=nullptr;volatile uint32_t native_adreno_tl_cap=0;volatile uint32_t native_adreno_tl_count;}
 /* The stall handler's actions (the newest 32): [0] time (us), [1] fence, [2] event (1 write pointer given again and translations dropped, 3 bus drain,
  * 4 snapshot, 0 the stall ended) | timed-out waits << 8, [3] time the fence had been pending (us), [4] read and write pointer before | after << 32 for
