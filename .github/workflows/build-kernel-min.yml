@@ -90,7 +90,7 @@ jobs:
 
   kernel:
     needs: prepare-firmware
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 180
 
     steps:
