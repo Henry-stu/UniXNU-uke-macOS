@@ -188,6 +188,13 @@ jobs:
           done
           exit $rc
 
+      - name: Fetch Ath12kWifi and QcomIris source checkouts (deps/linux)
+        working-directory: UniXNU-uke
+        run: |
+          set -x
+          python3 drivers/Ath12kWifi/tools/fetch-sources.py
+          python3 drivers/QcomIris/tools/fetch-sources.py
+
       - name: Install the host tools (with retry)
         run: |
           set -x
