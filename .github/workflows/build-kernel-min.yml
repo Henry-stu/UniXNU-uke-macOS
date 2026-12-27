@@ -87,7 +87,7 @@ jobs:
 
   kernel:
     needs: prepare-firmware
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 180
 
     steps:
@@ -152,6 +152,18 @@ jobs:
           git -C UniXNU rev-parse HEAD
           # The XnuPrelink submodule is initialised later, by the tree step, so this must not fail here.
           git -C UniXNU/kits/XnuPrelink rev-parse HEAD 2>/dev/null || echo 'kits/XnuPrelink not initialised yet'
+
+      - name: Select Xcode (prefer a 26.x install on the macos-15 image)
+        run: |
+          set -e
+          latest=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$latest" ]; then
+            echo "selected $latest"
+            sudo xcode-select -s "$latest"
+          else
+            echo "no Xcode 26.x installed; keeping $(xcode-select -p)"
+          fi
+          xcodebuild -version
 
       - name: Install the host tools (with retry)
         run: |
