@@ -350,6 +350,17 @@ jobs:
       # the prelinked candidate the original-class audits compare against. It runs in its own config
       # directory (format 2: one tree per config), and the candidate is then staged into the target
       # tree by the next step.
+      - name: Use the ArmSmmu4K with device-MMIO support for Iris (Allenwdk/ArmSmmu4K e02c5e23)
+        working-directory: UniXNU/kits/ArmSmmu4K
+        run: |
+          set -x
+          # QcomIris' IrisMmu.c uses ArmSmmu4KDevice (Device-nGnRnE, MAIR index 2), added by
+          # Allenwdk/ArmSmmu4K e02c5e23 on top of the core's pinned 83969cd8. Mark the checkout
+          # dirty so unixnu's update_submodules leaves it in place.
+          git fetch -q --depth 1 https://github.com/Allenwdk/ArmSmmu4K.git e02c5e23cc468d6cd8492ef5079220a80c3a0dbd
+          git checkout -q FETCH_HEAD
+          echo "local override: device MMIO support (e02c5e23)" >> README.md
+
       - name: Pass 1 — bootstrap records and the prelink candidate
         working-directory: UniXNU
         # A port under construction has more than one unknown at a time and make stops at the first,
@@ -423,6 +434,11 @@ jobs:
       # driver would otherwise build, so this pass stops at the link — on purpose. What it leaves behind
       # is what the archive builders need: build/xnu/ios-obj/... (EXPORT_HDRS and the compile records).
       # The separate bootstrap config's tree cannot provide them: format 2 gives every config its own tree.
+      - name: Preflight the assembled tree (Codex input checks)
+        run: |
+          set -x
+          python3 UniXNU-uke/scripts/preflight-codex.py UniXNU-uke --rev HEAD --tree "$UKE_OUT_DIR/tree"
+
       - name: Pass 2 — compile records inside the target tree (link expected to fail)
         if: contains(fromJSON('["uke_defconfig","uke-nodisplay_defconfig"]'), env.UKE_DEFCONFIG)
         working-directory: UniXNU
