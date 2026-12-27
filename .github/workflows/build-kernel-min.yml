@@ -207,6 +207,7 @@ jobs:
           fi
           python3 drivers/Ath12kWifi/tools/fetch-sources.py
           python3 drivers/QcomIris/tools/fetch-sources.py
+          python3 drivers/QcaBluetooth/tools/prepare-linux.py
 
       - name: Install the host tools (with retry)
         run: |
@@ -439,6 +440,10 @@ jobs:
           set -x
           python3 UniXNU-uke/scripts/preflight-codex.py UniXNU-uke --rev HEAD --tree "$UKE_OUT_DIR/tree"
           echo "tree ArmSmmu4K revision: $(git -C "$UKE_OUT_DIR/tree/kits/ArmSmmu4K" rev-parse HEAD 2>&1 || true)"
+          python3 UniXNU-uke/scripts/build-qcom-dwc3.py --check-headers
+          python3 UniXNU-uke/scripts/build-qca-bluetooth.py --check --target macosx
+          fw="$UKE_OUT_DIR/tree/.cache/firmware/uke-video-4.0.4/vpu30_2v.mbn"
+          echo "video firmware: $(stat -f '%z' "$fw" 2>/dev/null || echo missing) bytes, sha256 $(shasum -a 256 "$fw" 2>/dev/null | cut -d' ' -f1)"
 
       - name: Pass 2 — compile records inside the target tree (link expected to fail)
         if: contains(fromJSON('["uke_defconfig","uke-nodisplay_defconfig"]'), env.UKE_DEFCONFIG)
