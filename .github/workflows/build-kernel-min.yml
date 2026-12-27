@@ -185,6 +185,12 @@ jobs:
             LLVM_BIN="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
           fi
           echo "llvm tools: $LLVM_BIN"
+          # Some device scripts ask `brew --prefix llvm` for llvm-objcopy; Homebrew llvm is
+          # not installed on this image (arm64-only bottles), so alias that prefix to llvm@20.
+          if [ ! -e "$(brew --prefix llvm)/bin/llvm-objcopy" ]; then
+            mkdir -p "$(brew --prefix llvm)"
+            ln -sfn "$LLVM_BIN" "$(brew --prefix llvm)/bin"
+          fi
           echo "$LLVM_BIN" >> "$GITHUB_PATH"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
 
