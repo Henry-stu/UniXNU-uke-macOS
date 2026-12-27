@@ -192,6 +192,19 @@ jobs:
         working-directory: UniXNU-uke
         run: |
           set -x
+          # Ath12kWifi's lock pins a commit on the moving FreeBSD releng/15.1 branch. A fresh
+          # --branch clone lands on that branch's current head, which is no longer the pin, so
+          # fetch and check out the pinned commit first; fetch-sources.py then verifies it.
+          FB=drivers/Ath12kWifi/deps/freebsd
+          FB_SHA=$(python3 -c "import json;print(json.load(open('drivers/Ath12kWifi/tools/source-lock.json'))['freebsd']['commit'])")
+          if [ "$(git -C "$FB" rev-parse HEAD 2>/dev/null)" != "$FB_SHA" ]; then
+            mkdir -p "$FB"
+            git -C "$FB" init -q
+            git -C "$FB" remote remove origin 2>/dev/null || true
+            git -C "$FB" remote add origin https://github.com/freebsd/freebsd-src.git
+            git -C "$FB" fetch -q --depth 1 --filter=blob:none origin "$FB_SHA"
+            git -C "$FB" checkout -q FETCH_HEAD
+          fi
           python3 drivers/Ath12kWifi/tools/fetch-sources.py
           python3 drivers/QcomIris/tools/fetch-sources.py
 
