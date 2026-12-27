@@ -20,7 +20,12 @@
 #include "UkeGunyahAbi.h"
 
 extern "C" void uke_gunyah_service_publish(void) __attribute__((weak_import));
-extern "C" void uke_cdsp_service_publish(void) __attribute__((weak_import));
+/* Optional CDSP service hook: no provider exists in this repository yet. Provide a weak
+ * no-op default so the arm64e kernel link resolves the address taken below (a weak_import
+ * without a definition becomes a strong $auth_ptr reference); a later strong definition
+ * still overrides this one. */
+extern "C" void uke_cdsp_service_publish(void) __attribute__((weak));
+extern "C" void uke_cdsp_service_publish(void) {}
 extern "C" uint64_t uke_gunyah_cma_info(void) __attribute__((weak_import));
 extern "C" kern_return_t uke_gunyah_cma_alloc_contig(uint64_t size_bytes,
                                                      uint64_t *phys_out,

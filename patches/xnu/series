@@ -265,3 +265,9 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # uke-vm-align-16k: opt-in (boot-arg vm-align-16k=1) 16 KB virtual-address alignment for
 # >=16 KB non-fixed userland VM_FLAGS_ANYWHERE mappings on 4 KB hardware-page ARM64.
 ../xnu-12377/uke-vm-align-16k.patch
+
+# uke-gunyah-cma: CMA-backed contiguous allocation exported to UkeGunyahProbe
+# (uke_gunyah_cma_info / uke_gunyah_cma_alloc_contig / uke_gunyah_cma_free_contig).
+# Required at link: on arm64e kernel links a weak_import taken as an address becomes a
+# strong $auth_ptr reference. The device repository supplies this patch.
+../xnu-12377/uke-gunyah-cma.patch
