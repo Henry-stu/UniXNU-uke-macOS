@@ -421,6 +421,7 @@ ETH_OUT.mkdir(parents=True, exist_ok=True)
 eth_abi = json.loads(eth_abi_path.read_text())
 require(eth_abi['kernelcache_sha256'] == abi['kernelcache_sha256'], 'Ethernet fixture of the same collection')
 macsdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+iossdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
 ionet = ROOT / '.cache/IONetworkingFamily-188'
 if not (ionet / 'IONetworkController.h').is_file():
     subprocess.run(['git', 'clone', '-q', '--depth', '1', '--branch', 'IONetworkingFamily-188',
@@ -593,6 +594,7 @@ if hid_abi_path.is_file():
     compile_cpp(hid_cpp, HID_OUT / 'NativeHidInput.o',
                 ('-I', str(hid_inc), '-idirafter', f'{macsdk}/usr/include',
                  '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+                 '-idirafter', f'{iossdk}/System/Library/Frameworks/Kernel.framework/Headers',
                  '-DNATIVE_HID_SOURCE_API=1', '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
     kb_enabled = (KITS / 'KeyboardCover.cpp').is_file() and (KITS / 'KeyboardProbe.cpp').is_file()
     hid_objects = [HID_OUT / 'NativeHidInput.o']
@@ -600,6 +602,7 @@ if hid_abi_path.is_file():
         compile_cpp(KITS / 'KeyboardCover.cpp', HID_OUT / 'KeyboardCover.o',
                     ('-I', str(hid_inc), '-I', str(KITS), '-idirafter', f'{macsdk}/usr/include',
                      '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
+                     '-idirafter', f'{iossdk}/System/Library/Frameworks/Kernel.framework/Headers',
                      '-DXNU_TARGET_OS_OSX=1', '-DNATIVE_HID_SOURCE_API=1',
                      '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
         hid_objects.append(HID_OUT / 'KeyboardCover.o')
