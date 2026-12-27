@@ -44,13 +44,42 @@ if a.verify_bt:
             print('NOT VERIFIED', name, exc)
             errors+=1
 if a.tree:
-    for path in ['drivers/Ath12kWifi/deps/linux/drivers/net/wireless/ath/ath11k/'+n for n in ['Makefile','core.c','qmi.c','dp_rx.c','mac.c']]+['drivers/Ath12kWifi/deps/linux/drivers/soc/qcom/qmi_encdec.c','drivers/Ath12kWifi/tools/prepare.sh','drivers/QcaBluetooth/tools/prepare-linux.py','kits/uke/qcom-usb-debug/scripts/build.py']:
-        if not (a.tree/path).is_file(): print('CHECK TREE',path); errors+=1
-    for name,digest in lock('QcomIris')['linux']['files'].items():
-        path=a.tree/'drivers/QcomIris/deps/linux'/name
-        if path.is_file(): check(name,path.read_bytes(),digest)
-        else: print('CHECK IRIS TREE',path); errors+=1
-    fw=a.tree/'.cache/firmware/uke-video-4.0.4/vpu30_2v.mbn'
-    print('Video firmware visible' if fw.is_file() and fw.stat().st_size>0 else 'WARN video firmware missing or empty, check Iris inclusion',fw)
+    import os
+    t=a.tree.resolve()
+    def exists(path):
+        global errors
+        if path.is_file(): return True
+        print('MISSING',path)
+        errors+=1
+        return False
+    wifi=t/'drivers/Ath12kWifi'
+    for name in ['Makefile','core.c','qmi.c','dp_rx.c','mac.c']:
+        exists(wifi/'deps/linux/drivers/net/wireless/ath/ath11k'/name)
+    exists(wifi/'deps/linux/drivers/soc/qcom/qmi_encdec.c')
+    exists(wifi/'tools/prepare.sh')
+    if not any((t/folder/'qcom-usb-debug/scripts/build.py').is_file() for folder in ['kits/uke','package']):
+        print('WARN check UNIXNU_QCOM_USB_DEBUG_MODULE override')
+    bt=t/'drivers/QcaBluetooth'
+    if (bt/'include/qbt.h').is_file():
+        exists(bt/'tools/prepare-linux.py')
+    else:
+        bases=([Path(os.environ['UNIXNU_DEVICE'])] if os.environ.get('UNIXNU_DEVICE') else [])+[t/'device',a.repo]
+        b=next((x/'drivers/QcaBluetooth' for x in bases if (x/'drivers/QcaBluetooth/include/qbt.h').is_file()),None)
+        print('INFO optional legacy Bluetooth skipped. Check UNIXNU_DEVICE for later separate build. Candidate:',b)
+    iris=t/'drivers/QcomIris'
+    if not (iris/'src/IrisCore.c').is_file():
+        iris=(t/'kits/uke').resolve().parent/'drivers/QcomIris'
+    fw=t/'.cache/firmware/uke-video-4.0.4/vpu30_2v.mbn'
+    if (t/'kits/uke/UkeVideoProbe.cpp').is_file() and (iris/'src/IrisCore.c').is_file() and fw.is_file():
+        print('Iris active:',iris)
+        if not fw.stat().st_size: print('WARN empty video firmware')
+        for name,digest in lock('QcomIris')['linux']['files'].items():
+            path=iris/'deps/linux'/name
+            if exists(path): check(name,path.read_bytes(),digest)
+        smmu=t/'kits/ArmSmmu4K/ArmSmmu4K.h'
+        if exists(smmu) and 'ArmSmmu4KDevice' not in smmu.read_text(encoding='utf-8'):
+            print('WARN check ArmSmmu4KDevice with IrisMmu.c before Link')
+    else:
+        print('WARN Iris conditional build inactive. Check UkeVideoProbe.cpp, IrisCore.c and',fw)
 else: print('Assembled tree not checked. Pass --tree after assembly.')
 sys.exit(1 if errors else 0)
