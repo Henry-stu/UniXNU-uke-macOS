@@ -438,6 +438,7 @@ jobs:
         run: |
           set -x
           python3 UniXNU-uke/scripts/preflight-codex.py UniXNU-uke --rev HEAD --tree "$UKE_OUT_DIR/tree"
+          echo "tree ArmSmmu4K revision: $(git -C "$UKE_OUT_DIR/tree/kits/ArmSmmu4K" rev-parse HEAD 2>&1 || true)"
 
       - name: Pass 2 — compile records inside the target tree (link expected to fail)
         if: contains(fromJSON('["uke_defconfig","uke-nodisplay_defconfig"]'), env.UKE_DEFCONFIG)
