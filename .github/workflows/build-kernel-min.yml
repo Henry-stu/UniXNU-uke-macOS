@@ -171,13 +171,21 @@ jobs:
       - name: Install the host tools (with retry)
         run: |
           set -x
+          # macos-26-intel: Homebrew publishes no Intel macOS 26 bottles for cmake/ninja/llvm
+          # (they would build from source). cmake and ninja are preinstalled; the image carries
+          # Homebrew llvm@20. Only the small tools still need installing.
           for attempt in 1 2 3; do
-            if brew install cmake ninja unifdef llvm mtools dtc; then break; fi
+            if brew install unifdef mtools dtc; then break; fi
             echo "::warning::brew install attempt $attempt failed; refreshing and retrying"
             brew update --quiet || true
             sleep $((attempt * 10))
           done
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          LLVM_BIN="$(brew --prefix llvm@20)/bin"
+          if [ ! -x "$LLVM_BIN/llvm-objcopy" ]; then
+            LLVM_BIN="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+          fi
+          echo "llvm tools: $LLVM_BIN"
+          echo "$LLVM_BIN" >> "$GITHUB_PATH"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
 
       - name: Verify the tools unixnu checks for
