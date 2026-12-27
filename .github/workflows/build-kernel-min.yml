@@ -74,6 +74,9 @@ env:
   UKE_SKIP_PRELINK: ${{ inputs.skip_prelink || 'false' }}
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALL_CLEANUP: 1
+  # macos-15 ships Xcode 26.3, whose clang predates some warning names the XNU
+  # recipes pass (-Wno-unnecessary-virtual-specifier, ...): tolerate unknown ones.
+  XNU_EXTRA_CFLAGS: "-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -Wno-unknown-warning-option"
   # Do NOT export UNIXNU_OUT / UNIXNU_DEVICE here: scripts/unixnu/config.py reads them as the output
   # root and the device directory, so reusing either name makes every later command look for
   # state.json in the wrong place ("unixnu: no configuration"). This workflow uses UKE_*_DIR instead.
