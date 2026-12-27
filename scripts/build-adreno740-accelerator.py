@@ -5,6 +5,7 @@ probe runs it after the original IOGPUFamily kext has loaded. Same binding recip
 original constructor, destructor and metaclass addresses from build/gpu-analysis/ioaccelerator-base-abi.json)."""
 import hashlib
 import json
+import shutil
 import os
 from pathlib import Path
 import struct
@@ -81,7 +82,7 @@ while i < len(args):
         i += 1
 cmd += ['-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option', '-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier', '-Wno-c99-designator',
         '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion', '-Wno-overloaded-virtual',
-        '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+        '-I', str(ROOT / '.cache/xnu-work/osfmk'), '-I', str(ROOT / 'drivers/AdrenoMetal')]
 subprocess.run(cmd, cwd=record['directory'], check=True)
 
 raw = obj.read_bytes()
@@ -127,9 +128,11 @@ else:
     asm.write_text(''.join(f'.globl {n}\n.set {n}, {a:#x}\n' for n, a in sorted(bindings.items()) if n in undefined))
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
 
-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+objcopy = shutil.which('llvm-objcopy')
+if not objcopy:
+    objcopy = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin' / 'llvm-objcopy'
 late = OUT / 'NativeAdrenoAccelerator.late.o'
-run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+run([objcopy, '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp', obj, late])
 
 
@@ -151,7 +154,7 @@ if native.exists():
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     # The header the source includes (#include "../AdrenoMetal/OriginalAcceleratorABI.h", beside the driver's own checkout).
     source_sha256={str(source.relative_to(ROOT)): sha(source),
-                   'OriginalAcceleratorABI.h': sha(source.resolve().parent.parent / 'AdrenoMetal/OriginalAcceleratorABI.h')},
+                   'OriginalAcceleratorABI.h': sha(ROOT / 'drivers/AdrenoMetal/OriginalAcceleratorABI.h')},
     archive_sha256=sha(archive), original_abi_sha256=sha(plan_path), bindings={n: hex(a) for n, a in bindings.items()},
     original_instructions_modified=False, runtime_qualified=False), indent=2) + '\n')
 print('PASS: staged AGXAccelerator builds against the audited original IOAcceleratorES imports')
