@@ -27,7 +27,7 @@ jobs:
     # x86_64 runner: the arm64 macos-26 pool did not hand out a runner in 15 minutes (job cancelled).
     # hdiutil/ditto/APFS and the brew tools (openssl@3, blacktop/tap/ipsw) are available on Intel too.
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Check out the device repository
@@ -52,7 +52,23 @@ jobs:
           ./unixnu fetch -D ../UniXNU-uke sm7675
 
       - name: Host tools
-        run: brew install openssl@3 ipsw
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          df -h / | tail -1
+          # openssl@3 has no Intel bottle (Homebrew builds it from source for ~25 min) and the seed
+          # path never calls it: decrypt_aea uses macOS /usr/bin/aea plus the ipsw CLI. Install ipsw
+          # from the official x86_64 release tarball (pinned and SHA-256 verified) instead of brewing it.
+          mkdir -p "$HOME/.local/bin"
+          tmp=$(mktemp -d)
+          curl -fsSL -o "$tmp/ipsw.tar.gz" \
+            https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_macOS_x86_64.tar.gz
+          echo "2d5f28e30846598c8ef9b1a222e3403b98da8b3154f274d4f39a0a18fbec3dae  $tmp/ipsw.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$tmp/ipsw.tar.gz" -C "$tmp"
+          install -m 0755 "$tmp/ipsw" "$HOME/.local/bin/ipsw"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ipsw" version
 
       - name: Fetch the macOS 27.3 OS member
         working-directory: UniXNU
