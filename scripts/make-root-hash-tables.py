@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Rebuild the signed root-policy block hash tables (`hashes.bin`) from the decrypted raw disk images.
 
 Each window's table is the SHA-256 of every 4096-byte block of the *raw bytes the userdata image writes*
@@ -150,14 +150,25 @@ def _dmg_sources(ipsw_dir, windows, core):
             raise FileNotFoundError(f'{ipsw_dir}: no fetched member record for component {component!r} ({name})')
         record, meta = by_component[component]
         stem = record.name[:-len('.json')]
-        dmg = ipsw_dir / stem
+        # AEA members: the fetch record is "<name>.dmg.aea.json" (component, aea size/sha) and the
+        # decrypted image is "<name>.dmg" (+ its "<name>.dmg.json" record written by decrypt_aea).
+        # Non-AEA members (Cryptex1,AppOS) are recorded directly as "<name>.dmg.json".
+        dmg = ipsw_dir / (stem[:-len('.aea')] if stem.endswith('.aea') else stem)
         if not dmg.is_file() or dmg.suffix.lower() != '.dmg':
-            # A .dmg.aea.trustcache record etc. has another component; the disk image record should be
-            # a decrypted .dmg (fetch + decrypt yields "<name>.dmg" plus "<name>.dmg.json").
-            raise FileNotFoundError(f'{ipsw_dir}: component {component!r} is recorded in {record.name} '
-                                    f'but the decrypted disk image {dmg} is missing (run: unixnu ipsw fetch {component})')
-        if meta.get('sha256') and hashlib.sha256(dmg.read_bytes()).hexdigest() != meta['sha256']:
-            raise ValueError(f'{dmg}: sha256 differs from its fetch record {record.name}')
+            raise FileNotFoundError(
+                f'{ipsw_dir}: component {component!r} is recorded in {record.name} but the decrypted disk '
+                f'image {dmg} is missing (fetch + decrypt: unixnu ipsw fetch {component}, then decrypt_aea)')
+        plain_record = dmg.with_suffix(dmg.suffix + '.json')
+        if plain_record.is_file():
+            plain_meta = json.loads(plain_record.read_text())
+            expected = plain_meta.get('sha256')
+            if expected and hashlib.sha256(dmg.read_bytes()).hexdigest() != expected:
+                raise ValueError(f'{dmg}: sha256 differs from its decrypted record {plain_record.name}')
+        elif meta.get('sha256') and not stem.endswith('.aea'):
+            if hashlib.sha256(dmg.read_bytes()).hexdigest() != meta['sha256']:
+                raise ValueError(f'{dmg}: sha256 differs from its fetch record {record.name}')
+        else:
+            raise FileNotFoundError(f'{dmg}: missing decryption record {plain_record.name} (not decrypted yet?)')
         sources[name] = dmg
     return sources
 
