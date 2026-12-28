@@ -28,6 +28,15 @@ if __name__ == '__main__':
         values = cells('/reserved-memory/' + node, 'reg')
         if not values or node == 'ramoops_region':
             continue
+        # Nodes the override layer (or the board DTB itself) marks disabled are not part of
+        # the runtime tree, so UEFI must not reserve them. The base vendor DTB carries no
+        # status for mpss_region@8bc00000; the stock dtbo sets it to "disabled", which is why
+        # MemoryMapLib splits that range instead of reserving the whole 205 MiB.
+        status = subprocess.run(['fdtget', '-t', 's', str(DTB),
+                                 '/reserved-memory/' + node, 'status'],
+                                capture_output=True, text=True)
+        if status.returncode == 0 and status.stdout.strip() in ('disabled', 'fail'):
+            continue
         # Static reservations are the no-map nodes. splash_region is a fixed
         # display carveout even though it is not no-map; ramoops and the CMA
         # pools are post-boot consumers of memory UEFI owns during boot.
@@ -66,11 +75,14 @@ if __name__ == '__main__':
     if not any(n == 'UEFI FD' and a == fd['base'] and s == fd['size'] for n, a, s, _ in rows):
         errors.append('FD configuration does not match memory descriptor')
     dsc = (PLATFORM / 'uke.dsc').read_text()
-    stack = re.search(r'PcdCPUCoresStackBase\|(0x[0-9a-fA-F]+)', dsc)
+    # The DSC's switch block documents "UKE_VENDOR_HW = 1" in a comment before the live
+    # assignment "UKE_VENDOR_HW = 0"; only the code lines may feed the dependency scan.
+    code = '\n'.join(line.split('#', 1)[0] for line in dsc.splitlines())
+    stack = re.search(r'PcdCPUCoresStackBase\|(0x[0-9a-fA-F]+)', code)
     if not stack or not any(n == 'UEFI Stack' and a == int(stack[1], 16) for n, a, _, _ in rows):
         errors.append('Stack configuration does not match memory descriptor')
     dependencies = set()
-    hw = re.search(r'UKE_VENDOR_HW\s*=\s*(\d+)', dsc)
+    hw = re.search(r'UKE_VENDOR_HW\s*=\s*(\d+)', code)
     if not hw or int(hw.group(1)) != 0:
         for inc in (PLATFORM / 'Include').glob('*.inc'):
             dependencies.update(re.findall(r'Binaries/uke/[^\s}]+', inc.read_text()))
