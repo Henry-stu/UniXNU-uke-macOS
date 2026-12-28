@@ -24,7 +24,9 @@ permissions:
 
 jobs:
   data-seed:
-    runs-on: macos-26
+    # x86_64 runner: the arm64 macos-26 pool did not hand out a runner in 15 minutes (job cancelled).
+    # hdiutil/ditto/APFS and the brew tools (openssl@3, blacktop/tap/ipsw) are available on Intel too.
+    runs-on: macos-26-intel
     timeout-minutes: 60
 
     steps:
