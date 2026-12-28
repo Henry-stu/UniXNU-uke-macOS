@@ -24,19 +24,20 @@ def cells(node, prop):
 if __name__ == '__main__':
     nodes = subprocess.check_output(['fdtget', '-l', str(DTB), '/reserved-memory'], text=True).split()
     reservations = []
+    mpss_disabled = False
     for node in nodes:
         values = cells('/reserved-memory/' + node, 'reg')
         if not values or node == 'ramoops_region':
             continue
-        # Nodes the override layer (or the board DTB itself) marks disabled are not part of
-        # the runtime tree, so UEFI must not reserve them. The base vendor DTB carries no
-        # status for mpss_region@8bc00000; the stock dtbo sets it to "disabled", which is why
-        # MemoryMapLib splits that range instead of reserving the whole 205 MiB.
-        status = subprocess.run(['fdtget', '-t', 's', str(DTB),
-                                 '/reserved-memory/' + node, 'status'],
-                                capture_output=True, text=True)
-        if status.returncode == 0 and status.stdout.strip() in ('disabled', 'fail'):
-            continue
+        # Accept only the documented MPSS exception on the merged uke tree.
+        # Check the reclaimed span and its guard separately below.
+        if node == 'mpss_region@8bc00000' and values == [0, 0x8bc00000, 0, 0xcd00000]:
+            status = subprocess.run(['fdtget', '-t', 's', str(DTB),
+                                     '/reserved-memory/' + node, 'status'],
+                                    capture_output=True, text=True)
+            if status.returncode == 0 and status.stdout.strip() == 'disabled':
+                mpss_disabled = True
+                continue
         # Static reservations are the no-map nodes. splash_region is a fixed
         # display carveout even though it is not no-map; ramoops and the CMA
         # pools are post-boot consumers of memory UEFI owns during boot.
@@ -58,6 +59,11 @@ if __name__ == '__main__':
     rows = [(m[1], int(m[2], 16), int(m[3], 16), m[4]) for m in re.finditer(
         r'\{"([^"]+)"\s*,\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+),([^}]+)\}', source)]
     errors = []
+    if mpss_disabled:
+        for start, span, kind in [(0x8bc00000, 0xcc00000, 'Conv'), (0x98800000, 0x100000, 'Reserv')]:
+            if not any(a == start and size == span and kind in attrs.replace(',', ' ').split()
+                       for _, a, size, attrs in rows):
+                errors.append(f'MPSS split differs at {start:#x}, expected {kind} length {span:#x}')
     if not rows or len(rows) > 128:
         errors.append('Empty map or descriptor capacity exceeded')
     for name, base, size in reservations:
@@ -81,12 +87,36 @@ if __name__ == '__main__':
     stack = re.search(r'PcdCPUCoresStackBase\|(0x[0-9a-fA-F]+)', code)
     if not stack or not any(n == 'UEFI Stack' and a == int(stack[1], 16) for n, a, _, _ in rows):
         errors.append('Stack configuration does not match memory descriptor')
+    # The default uke DSC disables the larger vendor stack but keeps ButtonsDxe.
+    # Only cover the predicates in this board's current APRIORI/DXE/RAW files.
+    flags = dict(re.findall(r'^\s*(\w+)\s*=\s*([01])\s*$', code, re.M))
     dependencies = set()
-    hw = re.search(r'UKE_VENDOR_HW\s*=\s*(\d+)', code)
-    if not hw or int(hw.group(1)) != 0:
-        for inc in (PLATFORM / 'Include').glob('*.inc'):
-            dependencies.update(re.findall(r'Binaries/uke/[^\s}]+', inc.read_text()))
-    missing = sorted(p for p in dependencies if not (UE / p).is_file())
+    for name in ('APRIORI.inc', 'DXE.inc', 'RAW.inc'):
+        active = [True]
+        for raw in (PLATFORM / 'Include' / name).read_text().splitlines():
+            line = raw.split('#', 1)[0].split('//', 1)[0].strip()
+            if line.startswith('!if '):
+                def enabled(term):
+                    match = re.fullmatch(r'\$\((\w+)\)\s*==\s*1', term.strip())
+                    if not match or match[1] not in flags:
+                        raise ValueError(f'Unknown DSC condition in {name}: {term}')
+                    return flags[match[1]] == '1'
+                selected = any(all(enabled(t) for t in clause.split('&&')) for clause in line[4:].split('||'))
+                active.append(active[-1] and selected)
+            elif line == '!endif' and len(active) > 1:
+                active.pop()
+            elif line.startswith('!'):
+                raise ValueError(f'Unsupported directive in {name}: {line}')
+            elif active[-1]:
+                dependencies.update(re.findall(r'Binaries/uke/[^\s}]+', line))
+        if len(active) != 1:
+            raise ValueError(f'Unbalanced directives in {name}')
+    for rel in list(dependencies):
+        path = UE / rel
+        if path.suffix == '.inf' and path.is_file():
+            for child in re.findall(r'^\s*(?:PE32|DXE_DEPEX)\|([^|]+)\|', path.read_text(), re.M):
+                dependencies.add((Path(rel).parent / child).as_posix())
+    missing = sorted(p for p in dependencies if not (UE / p).is_file() or not (UE / p).stat().st_size)
     firmware = Path('.cache/firmware/uke/uefiplat.cfg')
     stock_count = 0
     if firmware.exists() and '[MemoryMap]' in firmware.read_text(errors='replace'):
@@ -111,11 +141,11 @@ if __name__ == '__main__':
                 errors.append(f'Uncovered stock region: {record[2]}')
     result = {'descriptors': len(rows), 'source_reservations': len(reservations),
               'stock_regions_checked': stock_count,
-              'static_errors': errors, 'missing_vendor_inputs': missing,
+              'static_errors': errors, 'missing_vendor_inputs': missing, 'checked_vendor_inputs': sorted(dependencies),
               'runtime_ram_verified': False, 'hardware_boot_demonstrated': False}
     Path('build/uke/check.json').write_text(json.dumps(result, indent=2) + '\n')
     print(f'{len(reservations)} DTS reservations checked against {len(rows)} descriptors')
     print(f'{len(errors)} static errors; {len(missing)} vendor inputs still missing; hardware unverified')
     for error in errors:
         print(error)
-    raise SystemExit(bool(errors))
+    raise SystemExit(bool(errors or missing))
