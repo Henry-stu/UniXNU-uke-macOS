@@ -109,9 +109,15 @@ board_id = 4
 
 # The raw image for the userdata partition: the OS and SystemOS disk images of the IPSW behind a manifest.
 # first_lba and last_lba are the GPT entry "userdata" of LUN 0, read from the tablet.
+# Re-read read-only from this unit's GPT on 2026-12-28 (sda LBA = 4096 B; sda32 "userdata":
+# first 0x2d3000, last 0x3b147fa = 58,988,539 x 4096 B = 241,617,055,744 B = 225.023 GiB; equals
+# blockdev --getsize64 of /dev/block/by-name/userdata and DeviceInfo/partition-manifest.json).
+# The old 0x38417fa (213.73 GiB) was a 12 GB reference/SKU figure, not this 8+256 unit.  The field
+# is read only by scripts/unixnu/userdata.py:139 for the capacity check/report; it does not
+# describe or modify the real GPT.  Do not generalize this number to other SKUs.
 [userdata]
 first_lba = 0x2d3000
-last_lba = 0x38417fa             # this unit: 58,988,539 x 4096 B = 225.0 GiB (12 GB reference: 0x3b147fa)
+last_lba = 0x3b147fa
 lba_bytes = 4096
 windows = [
   { name = "OS", component = "OS" },
