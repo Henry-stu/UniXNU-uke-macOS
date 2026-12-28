@@ -1,0 +1,221 @@
+name: build-gpu-v2-addon
+# Review draft only. Requires explicit permission for external build AND artifact release.
+# No Apple IPSW/trust inputs. Local trust assembly is a separate step.
+on:
+  workflow_dispatch:
+    inputs:
+      approved_export:
+        description: 'Permission obtained for this run and publication of addon/report to repository readers'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  gpu-v2:
+    if: github.repository == 'Henry-stu/UniXNU-uke-macOS' && inputs.approved_export && github.run_attempt == '1'
+    runs-on: macos-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out device repository (branch gpu-v2)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 987a20808527cbe96d0921e13d834ad5f3a8be6d
+          path: UniXNU-uke
+
+      - name: Check out UniXNU core (runtime helpers)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          repository: UniXNU/UniXNU
+          ref: '0251c95b021d5bc023f388b63a5d9549106a6e99'
+          path: UniXNU
+
+      - name: Fetch NativeMetal at the pinned commit
+        env:
+          NM_REPO: 'https://github.com/TongHuaQWQ/NativeMetal.git'
+          NM_COMMIT: 'cb282cfd175ce384c942bd58f9ee652d96912f72'
+        run: |
+          set -euo pipefail
+          git init -q NativeMetal
+          git -C NativeMetal remote add origin "$NM_REPO"
+          git -C NativeMetal fetch -q --depth 1 origin "$NM_COMMIT"
+          git -C NativeMetal checkout -q --detach FETCH_HEAD
+          git -C NativeMetal log -1 --format='%H %s'
+          test "$(git -C NativeMetal rev-parse HEAD)" = "$NM_COMMIT"
+
+      - name: Fetch the pinned Mesa source (from NativeMetal manifests/mesa_pin.json)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/mesa_pin.txt
+          import json
+          p = json.load(open('NativeMetal/manifests/mesa_pin.json', 'r', encoding='utf-8'))
+          print(p['mesa_repository'])
+          print(p['mesa_commit'])
+          PY
+          url=$(sed -n 1p /tmp/mesa_pin.txt)
+          sha=$(sed -n 2p /tmp/mesa_pin.txt)
+          echo "mesa $url @ $sha"
+          git init -q mesa
+          git -C mesa remote add origin "$url"
+          for attempt in 1 2 3; do
+            git -C mesa fetch -q --depth 1 origin "$sha" && break
+            sleep $((attempt * 10))
+          done
+          git -C mesa checkout -q --detach "$sha"
+          git -C mesa rev-parse HEAD
+          test "$(git -C mesa rev-parse HEAD)" = "$sha"
+
+      - name: Install build dependencies (LLVM, ninja, bison, flex, glslang, meson/mako/pyyaml, Rust rust-src)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if brew install llvm ninja bison flex glslang; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            brew update --quiet || true
+            sleep $((attempt * 10))
+          done
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+          python3 -m venv .venv-nmv2
+          .venv-nmv2/bin/pip install --quiet --upgrade pip meson mako pyyaml packaging
+          .venv-nmv2/bin/python3 -c "import mako, yaml, packaging.version"
+          echo "$PWD/.venv-nmv2/bin" >> "$GITHUB_PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.98.0 --profile minimal --component rust-src
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          else
+            rustup toolchain install 1.98.0 --profile minimal --component rust-src
+            rustup default 1.98.0
+          fi
+          rustc --version
+          cargo --version
+          .venv-nmv2/bin/meson --version
+          glslangValidator --version
+          ninja --version
+          xcrun --sdk macosx --show-sdk-path
+
+      - name: Build NativeAdrenoMetalV2.bundle (arm64e-apple-macos15.0)
+        run: |
+          set -euo pipefail
+          python3 UniXNU-uke/scripts/build-nativemetal-v2.py \
+            --source NativeMetal --mesa mesa --mesa-build build-mesa --output out-nmv2
+          pkg=out-nmv2/NativeAdrenoMetalV2.bundle
+          codesign --force --sign - --pagesize 4096 --identifier org.unixnu.NativeAdrenoMetalV2 "$pkg"
+          codesign --verify --strict "$pkg"
+          test -f "$pkg/Contents/_CodeSignature/CodeResources"
+          (cd out-nmv2 && shasum -a 256 NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2 > NativeAdrenoMetalV2.sha256)
+          ls -la out-nmv2 out-nmv2/NativeAdrenoMetalV2.bundle/Contents/MacOS
+          cat out-nmv2/NativeAdrenoMetalV2.sha256
+          cat out-nmv2/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json
+
+      - name: Assemble runtime components (shim, absentd, launchd jobs, template) and pack gpuaddon
+        run: |
+          set -euo pipefail
+          mkdir -p work/addon-extra
+          python3 UniXNU-uke/scripts/build-v2-addon.py --self-test
+          cd UniXNU
+          python3 - <<'PY'
+          import importlib.util, os, plistlib, shutil, subprocess
+          from pathlib import Path
+          W = Path(os.environ['GITHUB_WORKSPACE'])
+          extra = W / 'work/addon-extra'
+          for sub in ('bootshim', 'bin', 'Library/User Template/Non_localized',
+                      'Library/LaunchDaemons', 'test/share'):
+              (extra / sub).mkdir(parents=True, exist_ok=True)
+          sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+          shim = extra / 'bootshim/apfs_boot_util'
+          subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-target', 'arm64e-apple-macos27.0',
+                          '-isysroot', sdk, '-O2', '-Wall', '-Werror',
+                          'scripts/macos-boot-shims/apfs_boot_util.c', '-o', str(shim)], check=True)
+          subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096',
+                          '--identifier', 'org.unixnu.apfs_boot_util', str(shim)], check=True)
+          absent = W / 'work/absent'
+          subprocess.run(['python3', 'scripts/absent-service/build.py', str(absent), 'macos27'], check=True)
+          shutil.copy2(absent / 'bin/unixnu-absentd', extra / 'bin/unixnu-absentd')
+          (extra / 'Library/User Template/Non_localized/.skipbuddy').write_bytes(b'\n')
+          spec = importlib.util.spec_from_file_location('bbr', 'scripts/build-boot-runtime.py')
+          bbr = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(bbr)
+          jobs = extra / 'Library/LaunchDaemons'
+          command = (
+              "source='/Library/GPUBundles/Shader Cache.app'; "
+              '[ -d "$source" ] || source=\'/private/var/ngpu/Applications/Shader Cache.app\'; '
+              "destination='/Applications/Shader Cache.app'; "
+              '[ -d "$source" ] || exit 0; /bin/mkdir -p /Applications; '
+              'if [ -L "$destination" ] || [ ! -e "$destination" ]; then '
+              '/bin/ln -sfn "$source" "$destination"; fi'
+          )
+          (jobs / 'org.unixnu.shader-cache.install.plist').write_bytes(
+              plistlib.dumps(dict(Label='org.unixnu.shader-cache.install', RunAtLoad=True,
+                                  ProgramArguments=['/bin/sh', '-c', command]), fmt=plistlib.FMT_XML))
+          icon = bbr.icon_cache_job()
+          icon['ProgramArguments'][-1] = icon['ProgramArguments'][-1].replace('NativeAdrenoMetal.bundle/', 'NativeAdrenoMetalV2.bundle/')
+          (jobs / 'org.unixnu.icon-cache.generation.plist').write_bytes(plistlib.dumps(icon, fmt=plistlib.FMT_XML))
+          (extra / 'test/share/manual-session').write_text('1\n')
+          print('addon-extra:', sorted(str(p.relative_to(extra)) for p in extra.rglob('*') if p.is_file()))
+          PY
+          cd "$GITHUB_WORKSPACE"
+          python3 UniXNU-uke/scripts/build-v2-addon.py \
+            --bundle out-nmv2/NativeAdrenoMetalV2.bundle --prefix GPUBundles --publish \
+            --add .=work/addon-extra \
+            --output out-nmv2/gpuaddon-macos27.bin \
+            --report out-nmv2/addon-report.json
+
+      - name: Validate final executable set, signing metadata and size
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess
+          from pathlib import Path
+          out = Path('out-nmv2')
+          blob = (out/'gpuaddon-macos27.bin').read_bytes()
+          report = json.loads((out/'addon-report.json').read_text())
+          entries = {e['name']:e for e in report['entries']}
+          if any('macho_error' in e for e in entries.values()): raise SystemExit('failed CDHash')
+          pkg = 'NativeAdrenoMetalV2.bundle'
+          exe = pkg+'/Contents/MacOS/NativeAdrenoMetalV2'
+          expected = {'GPUBundles/'+exe: out/exe,
+                      'bootshim/apfs_boot_util': Path('work/addon-extra/bootshim/apfs_boot_util'),
+                      'bin/unixnu-absentd': Path('work/addon-extra/bin/unixnu-absentd')}
+          if {k for k,v in entries.items() if 'cdhash' in v} != set(expected): raise SystemExit('executable set')
+          for name, path in expected.items():
+              subprocess.run(['codesign','--verify','--strict',path],check=True)
+              detail=subprocess.run(['codesign','-d','--verbose=4',path],capture_output=True,text=True,check=True).stderr
+              match=re.search(r'^CDHash=([0-9a-f]{40})$',detail,re.M)
+              if not match or match[1]!=entries[name]['cdhash'] or 'Page size=4096' not in detail: raise SystemExit('signature mismatch '+name)
+          if len(set(report['cdhashes']))!=3 or len(entries)!=12 or len(report['entries'])!=12: raise SystemExit('unexpected layout')
+          if len(blob)>29821277-4096-100 or hashlib.sha256(blob).hexdigest()!=report['sha256']: raise SystemExit('size or digest')
+          print('PASS executable inventory, hashes and estimated budget. Recheck actual FAT payload locally.')
+          PY
+      - name: Collect source license notices for the artifact
+        run: |
+          set -euo pipefail
+          mkdir -p out-nmv2/notices
+          for src in NativeMetal UniXNU UniXNU-uke; do
+            cp "$src/LICENSE" "out-nmv2/notices/$src-LICENSE.txt"
+          done
+          if test -f mesa/docs/license.rst; then cp mesa/docs/license.rst out-nmv2/notices/mesa-license.rst; fi
+          if test -d mesa/LICENSES; then cp -R mesa/LICENSES out-nmv2/notices/mesa-licenses; fi
+
+      - name: Export reviewed addon, report and notices only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: uke-gpu-v2-addon
+          path: |
+            out-nmv2/gpuaddon-macos27.bin
+            out-nmv2/addon-report.json
+            out-nmv2/notices/
+          if-no-files-found: error
+          retention-days: 1
