@@ -1,37 +1,14 @@
 name: build-gpu-v2-addon
-
-# DRAFT (not dispatched yet). Builds the NativeMetal V3/V2 macOS 27.3 GPU addon for uke:
-#   * NativeAdrenoMetalV2.bundle (arm64e-apple-macos15.0) from pinned NativeMetal + Mesa
-#   * gpuaddon-macos27.bin (NGPUADD2): GPUBundles/NativeAdrenoMetalV2.bundle + BOTH publish markers
-#     (GPUBundles/NativeAdrenoMetal.publish + GPUBundles/NativeAdrenoMetalV2.publish) + boot shim
-#     (bootshim/apfs_boot_util) + bin/unixnu-absentd + User Template .skipbuddy + two LaunchDaemon
-#     jobs + test/share/manual-session
-#   * owner-trust.bundle: the three unchanged Apple trust modules (Static/System/App) + one owner
-#     module carrying the CDHashes of every Mach-O executable in the addon (4 modules total)
-#
-# Inputs are all public sources; outputs are self-built binaries (no Apple system images). Run on
-# the public fork branch gpu-v2 (standard macOS runner is free for public repositories). The
-# resulting addon is small (old V2 bundle packed: 3,451,752 B for 6 files); with the boot shim and
-# daemons it should stay far below the 29,823,937 B headroom of the current 80 MiB payload.
-#
-# Usage after review/approval: dispatch once on branch gpu-v2, download artifact uke-gpu-v2-addon,
-# then build payload/vendor_boot locally (see Documents/GPU_V2_RESEARCH_DSH.md).
-
+# Review draft only. Requires explicit permission for external build AND artifact release.
+# No Apple IPSW/trust inputs. Local trust assembly is a separate step.
 on:
   workflow_dispatch:
     inputs:
-      native_metal_repo:
-        description: 'NativeMetal git URL'
+      approved_export:
+        description: 'Permission obtained for this run and publication of addon/report to repository readers'
+        type: boolean
         required: true
-        default: 'https://github.com/TongHuaQWQ/NativeMetal.git'
-      native_metal_commit:
-        description: 'NativeMetal commit (v3 HW-VSC verified on uke = cb282cf; README r81b v2-perf = 211c5f8)'
-        required: true
-        default: 'cb282cfd175ce384c942bd58f9ee652d96912f72'
-      core_commit:
-        description: 'UniXNU/UniXNU commit for pack/shim/absent/trust scripts (V1 addon workflow pin)'
-        required: true
-        default: '0251c95b021d5bc023f388b63a5d9549106a6e99'
+        default: false
 
 permissions:
   contents: read
@@ -43,6 +20,7 @@ env:
 
 jobs:
   gpu-v2:
+    if: github.repository == 'Henry-stu/UniXNU-uke-macOS' && inputs.approved_export && github.run_attempt == '1'
     runs-on: macos-latest
     timeout-minutes: 120
 
@@ -51,20 +29,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: 987a20808527cbe96d0921e13d834ad5f3a8be6d
           path: UniXNU-uke
 
-      - name: Check out UniXNU core (pack/shim/absent/trust scripts)
+      - name: Check out UniXNU core (runtime helpers)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           repository: UniXNU/UniXNU
-          ref: ${{ inputs.core_commit || '0251c95b021d5bc023f388b63a5d9549106a6e99' }}
+          ref: '0251c95b021d5bc023f388b63a5d9549106a6e99'
           path: UniXNU
 
       - name: Fetch NativeMetal at the pinned commit
         env:
-          NM_REPO: ${{ inputs.native_metal_repo || 'https://github.com/TongHuaQWQ/NativeMetal.git' }}
-          NM_COMMIT: ${{ inputs.native_metal_commit || 'cb282cfd175ce384c942bd58f9ee652d96912f72' }}
+          NM_REPO: 'https://github.com/TongHuaQWQ/NativeMetal.git'
+          NM_COMMIT: 'cb282cfd175ce384c942bd58f9ee652d96912f72'
         run: |
           set -euo pipefail
           git init -q NativeMetal
@@ -96,11 +75,12 @@ jobs:
           git -C mesa rev-parse HEAD
           test "$(git -C mesa rev-parse HEAD)" = "$sha"
 
-      - name: Install build dependencies (LLVM, ninja, bison, flex, meson/mako/pyyaml, Rust rust-src)
+      - name: Install build dependencies (LLVM, ninja, bison, flex, glslang, meson/mako/pyyaml, Rust rust-src)
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if brew install llvm ninja bison flex; then break; fi
+            if brew install llvm ninja bison flex glslang; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
             brew update --quiet || true
             sleep $((attempt * 10))
           done
@@ -108,7 +88,8 @@ jobs:
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
           python3 -m venv .venv-nmv2
-          .venv-nmv2/bin/pip install --quiet --upgrade pip meson mako pyyaml
+          .venv-nmv2/bin/pip install --quiet --upgrade pip meson mako pyyaml packaging
+          .venv-nmv2/bin/python3 -c "import mako, yaml, packaging.version"
           echo "$PWD/.venv-nmv2/bin" >> "$GITHUB_PATH"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.98.0 --profile minimal --component rust-src
@@ -120,7 +101,8 @@ jobs:
           fi
           rustc --version
           cargo --version
-          meson --version
+          .venv-nmv2/bin/meson --version
+          glslangValidator --version
           ninja --version
           xcrun --sdk macosx --show-sdk-path
 
@@ -129,6 +111,11 @@ jobs:
           set -euo pipefail
           python3 UniXNU-uke/scripts/build-nativemetal-v2.py \
             --source NativeMetal --mesa mesa --mesa-build build-mesa --output out-nmv2
+          pkg=out-nmv2/NativeAdrenoMetalV2.bundle
+          codesign --force --sign - --pagesize 4096 --identifier org.unixnu.NativeAdrenoMetalV2 "$pkg"
+          codesign --verify --strict "$pkg"
+          test -f "$pkg/Contents/_CodeSignature/CodeResources"
+          (cd out-nmv2 && shasum -a 256 NativeAdrenoMetalV2.bundle/Contents/MacOS/NativeAdrenoMetalV2 > NativeAdrenoMetalV2.sha256)
           ls -la out-nmv2 out-nmv2/NativeAdrenoMetalV2.bundle/Contents/MacOS
           cat out-nmv2/NativeAdrenoMetalV2.sha256
           cat out-nmv2/NativeAdrenoMetalV2.bundle/Contents/Resources/gpu-build.json
@@ -137,6 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work/addon-extra
+          python3 UniXNU-uke/scripts/build-v2-addon.py --self-test
           cd UniXNU
           python3 - <<'PY'
           import importlib.util, os, plistlib, shutil, subprocess
@@ -172,8 +160,9 @@ jobs:
           (jobs / 'org.unixnu.shader-cache.install.plist').write_bytes(
               plistlib.dumps(dict(Label='org.unixnu.shader-cache.install', RunAtLoad=True,
                                   ProgramArguments=['/bin/sh', '-c', command]), fmt=plistlib.FMT_XML))
-          (jobs / 'org.unixnu.icon-cache.generation.plist').write_bytes(
-              plistlib.dumps(bbr.icon_cache_job(), fmt=plistlib.FMT_XML))
+          icon = bbr.icon_cache_job()
+          icon['ProgramArguments'][-1] = icon['ProgramArguments'][-1].replace('NativeAdrenoMetal.bundle/', 'NativeAdrenoMetalV2.bundle/')
+          (jobs / 'org.unixnu.icon-cache.generation.plist').write_bytes(plistlib.dumps(icon, fmt=plistlib.FMT_XML))
           (extra / 'test/share/manual-session').write_text('1\n')
           print('addon-extra:', sorted(str(p.relative_to(extra)) for p in extra.rglob('*') if p.is_file()))
           PY
@@ -184,108 +173,49 @@ jobs:
             --output out-nmv2/gpuaddon-macos27.bin \
             --report out-nmv2/addon-report.json
 
-      - name: Build the owner trust bundle (3 Apple modules unchanged + 1 owner module)
+      - name: Validate final executable set, signing metadata and size
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/UniXNU"
-          mkdir -p ../out-nmv2
-          ./unixnu ipsw fetch -D ../UniXNU-uke StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache | tee /tmp/tc.txt
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, subprocess, sys
-          W = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
-          out = W / 'out-nmv2'
-          tc = W / 'out-nmv2' / 'apple-trust.bundle'
-          cache = W / 'UniXNU/out/ipsw/26C5035r'
-          want = {
-              '141-22233-021.dmg.aea.trustcache': '6bc49e0dffade1c61401fd3e087636627f1ae7eca26df9b8890b1cb78ffb2963',  # StaticTrustCache
-              '141-22145-021.dmg.aea.trustcache': '613d7972025f35c9b22993032fb4643fc7d9df9253778d6cd0734af9a19dff99',  # Cryptex1,SystemTrustCache
-              '141-22106-021.dmg.trustcache': 'ec5028bf90a6341a267f37356573a007fdbb9b5a2574eb9eae019715b589523c',  # Cryptex1,AppTrustCache
-          }
-          for name, sha in want.items():
-              p = cache / name
-              assert p.is_file(), f'missing {p}'
-              assert hashlib.sha256(p.read_bytes()).hexdigest() == sha, f'{name}: sha differs from the board pin'
-          subprocess.run([sys.executable, 'scripts/bundle-ipsw-trust.py', str(tc),
-                          str(cache / '141-22233-021.dmg.aea.trustcache'),
-                          str(cache / '141-22145-021.dmg.aea.trustcache'),
-                          str(cache / '141-22106-021.dmg.trustcache')], check=True)
-          apple_sha = hashlib.sha256(tc.read_bytes()).hexdigest()
-          print('apple-trust.bundle sha256', apple_sha)
-          # Same three IPSW modules in the same Static/System/App order as the reviewed bundle.
-          assert apple_sha == '002db2e6ee9000c891bad43247bfa9c55ad6d3b2ee62e6c0b9e1965e78926da6', apple_sha
-          report = json.load(open(out / 'addon-report.json'))
-          cdhashes = report['cdhashes']
-          assert cdhashes, 'addon report has no CDHashes'
-          owner = out / 'owner-trust.bundle'
-          subprocess.run([sys.executable, 'scripts/trust-append-module.py', str(tc), str(owner), *cdhashes], check=True)
-          data = owner.read_bytes()
-          import struct, uuid
-          count, = struct.unpack_from('<I', data, 0)
-          starts = list(struct.unpack_from(f'<{count}I', data, 4)) + [len(data)]
-          mods = [data[starts[i]:starts[i + 1]] for i in range(count)]
-          assert count == 4, count
-          orig_count, = struct.unpack_from('<I', tc.read_bytes(), 0)
-          orig_starts = list(struct.unpack_from(f'<{orig_count}I', tc.read_bytes(), 4)) + [len(tc.read_bytes())]
-          orig_mods = [tc.read_bytes()[orig_starts[i]:orig_starts[i + 1]] for i in range(orig_count)]
-          assert mods[:3] == orig_mods, 'Apple modules changed'
-          own = mods[3]
-          entries, = struct.unpack_from('<I', own, 20)
-          assert len(own) == 24 + 24 * entries
-          hashes = [own[24 + 24 * i:24 + 24 * i + 20].hex() for i in range(entries)]
-          assert hashes == sorted(hashes) and set(hashes) == set(cdhashes), (hashes, cdhashes)
-          # DarwinBoot ValidTrustCaches structural check
-          def valid_like_loader(blob):
-              n, = struct.unpack_from('<I', blob, 0)
-              if not 0 < n <= 128:
-                  return False
-              for i in range(n):
-                  s = struct.unpack_from('<I', blob, 4 + 4 * i)[0]
-                  e = struct.unpack_from('<I', blob, 8 + 4 * i)[0] if i + 1 < n else len(blob)
-                  if s < 4 + 4 * n or s & 3 or e > len(blob) or e - s < 24 or struct.unpack_from('<I', blob, s)[0] != 2:
-                      return False
-                  ent, = struct.unpack_from('<I', blob, s + 20)[0]
-                  if e - s != 24 + ent * 24:
-                      return False
-                  for j in range(ent):
-                      at = s + 24 + j * 24
-                      if not 1 <= blob[at + 20] <= 4 or (j and blob[at - 24:at - 4] >= blob[at:at + 20]):
-                          return False
-              return True
-          assert valid_like_loader(data), 'owner-trust.bundle would be refused by DarwinBoot ValidTrustCaches'
-          treport = dict(owner_trust_sha256=hashlib.sha256(data).hexdigest(), owner_trust_bytes=len(data),
-                         apple_bundle_sha256=apple_sha, apple_bundle_bytes=len(tc.read_bytes()),
-                         modules=count, original_modules_unchanged=True, cdhashes=cdhashes,
-                         owner_module_entries=entries, structural_check='ValidTrustCaches-like: pass',
-                         apple_trust_chain_verified=False,
-                         note='ad-hoc signed owner executables; Apple modules byte-identical to the IPSW pins')
-          (out / 'trust-report.json').write_text(json.dumps(treport, indent=2) + '\n')
-          print(json.dumps(treport, indent=2))
+          import hashlib, json, re, subprocess
+          from pathlib import Path
+          out = Path('out-nmv2')
+          blob = (out/'gpuaddon-macos27.bin').read_bytes()
+          report = json.loads((out/'addon-report.json').read_text())
+          entries = {e['name']:e for e in report['entries']}
+          if any('macho_error' in e for e in entries.values()): raise SystemExit('failed CDHash')
+          pkg = 'NativeAdrenoMetalV2.bundle'
+          exe = pkg+'/Contents/MacOS/NativeAdrenoMetalV2'
+          expected = {'GPUBundles/'+exe: out/exe,
+                      'bootshim/apfs_boot_util': Path('work/addon-extra/bootshim/apfs_boot_util'),
+                      'bin/unixnu-absentd': Path('work/addon-extra/bin/unixnu-absentd')}
+          if {k for k,v in entries.items() if 'cdhash' in v} != set(expected): raise SystemExit('executable set')
+          for name, path in expected.items():
+              subprocess.run(['codesign','--verify','--strict',path],check=True)
+              detail=subprocess.run(['codesign','-d','--verbose=4',path],capture_output=True,text=True,check=True).stderr
+              match=re.search(r'^CDHash=([0-9a-f]{40})$',detail,re.M)
+              if not match or match[1]!=entries[name]['cdhash'] or 'Page size=4096' not in detail: raise SystemExit('signature mismatch '+name)
+          if len(set(report['cdhashes']))!=3 or len(entries)!=12 or len(report['entries'])!=12: raise SystemExit('unexpected layout')
+          if len(blob)>29821277-4096-100 or hashlib.sha256(blob).hexdigest()!=report['sha256']: raise SystemExit('size or digest')
+          print('PASS executable inventory, hashes and estimated budget. Recheck actual FAT payload locally.')
           PY
-
-      - name: Size check against the current 80 MiB payload headroom
+      - name: Collect source license notices for the artifact
         run: |
           set -euo pipefail
-          addon=out-nmv2/gpuaddon-macos27.bin
-          bytes=$(stat -f%z "$addon")
-          echo "gpuaddon-macos27.bin $bytes bytes"
-          echo "current payload headroom (80 MiB, 95% limit minus 49,867,839 B content): 29823937 bytes"
-          if [ "$bytes" -gt 29823937 ]; then
-            echo "::warning::addon exceeds the 80 MiB payload headroom; enlarge payload size_mib + boot DTB initrd-end before building payload (see PAYLOAD_EXPANSION_PLAN_DSH.md)"
-          else
-            echo "PASS addon fits the 80 MiB payload headroom with $((29823937 - bytes)) bytes to spare (before ADT/trust growth)"
-          fi
-          ls -l out-nmv2
+          mkdir -p out-nmv2/notices
+          for src in NativeMetal UniXNU UniXNU-uke; do
+            cp "$src/LICENSE" "out-nmv2/notices/$src-LICENSE.txt"
+          done
+          if test -f mesa/docs/license.rst; then cp mesa/docs/license.rst out-nmv2/notices/mesa-license.rst; fi
+          if test -d mesa/LICENSES; then cp -R mesa/LICENSES out-nmv2/notices/mesa-licenses; fi
 
-      - name: Upload GPU V2 addon artifacts
+      - name: Export reviewed addon, report and notices only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: uke-gpu-v2-addon
           path: |
             out-nmv2/gpuaddon-macos27.bin
             out-nmv2/addon-report.json
-            out-nmv2/owner-trust.bundle
-            out-nmv2/trust-report.json
-            out-nmv2/NativeAdrenoMetalV2.bundle
-            out-nmv2/NativeAdrenoMetalV2.sha256
+            out-nmv2/notices/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
