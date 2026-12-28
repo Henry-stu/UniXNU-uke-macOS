@@ -76,6 +76,22 @@ jobs:
           set -euo pipefail
           ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
 
+      - name: Apply the PR 452 OS-mount fix to make-macos-data-seed.py (reviewed core blob only)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          # TongHuaQWQ/UniXNU@macos (daafee36) predates UniXNU/UniXNU PR #452 (44ed3bf2), whose OS image
+          # automount fails for the macOS 27 image; the patch is only the two generator hunks, reviewed
+          # against blob 9aaa835b. Fail loudly if the core file changes so the patch is re-reviewed.
+          p=../UniXNU-uke/scripts/seed-os-mount-44ed3bf2.patch
+          echo "ab08a29fe2b94405ea4baf4518c4e4728842426db34bdcec48cc94d53360e647  $p" | shasum -a 256 -c -
+          blob=$(git hash-object scripts/make-macos-data-seed.py)
+          test "$blob" = 9aaa835b46ab73c7ca2f479136eb28b702cbebc3
+          git apply --check "$p"
+          git apply "$p"
+          python3 -m py_compile scripts/make-macos-data-seed.py
+          echo "applied PR 452 OS-mount fix (core blob $blob)"
+
       - name: Build the 192 GiB macOS Data seed
         working-directory: UniXNU
         run: |
